@@ -1,79 +1,97 @@
-// Validator for the Boost-X daily 20261211-2000 entry on make.fun.
-// It reads POSTS.json, sanity-checks the list of quote/reply addresses,
-// and copies the file unchanged into the output directory. Given the
-// same input it always emits the same bytes and the same log line.
-import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+// Validator for the make.fun Boost-X daily entry boost-x-daily-20261211-2000.
+//
+// The entry is four quote posts from @Arifegy2, each boosting a @makefunai
+// pool post at or above the edition's floor post. POSTS.json lists the four
+// quote-post URLs and POST_TEXTS.md records their exact texts. This script
+// checks both files against the edition rules and exits non-zero on any
+// problem, so a broken entry can never be submitted by accident.
+//
+// Run it with: node main.ts
+
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SLUG = "boost-x-daily-20261211-2000";
-const FLOOR_POST_ID = 2130517402744131860n;
+const FLOOR_POST_ID = "2130517402744131860";
+const PLAY_CODE = "makefun-olive-rooster-oarlock";
+const ACCOUNT = "Arifegy2";
+const EXPECTED_POSTS = 4;
 
-const botDir = process.env.MAKEFUN_BOT_DIR ?? ".";
-const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const POST_URL_PATTERN = new RegExp(
+  `^https://x\\.com/${ACCOUNT}/status/(\\d+)$`,
+);
 
-type PostRef = { handle: string; id: string };
+const here = dirname(fileURLToPath(import.meta.url));
 
-function parsePostUrl(raw: unknown): PostRef {
-  if (typeof raw !== "string") {
-    throw new Error("POSTS.json: every post must be a URL string");
+function fail(message: string): never {
+  console.error(`${SLUG}: error: ${message}`);
+  process.exit(1);
+}
+
+function readEntryFile(name: string): string {
+  try {
+    return readFileSync(join(here, name), "utf8");
+  } catch {
+    fail(`cannot read ${name} next to main.ts`);
   }
-  const match = raw.match(
-    /^https:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,15})\/status\/(\d+)(?:[?#].*)?$/,
+}
+
+function loadPosts(): string[] {
+  const raw = readEntryFile("POSTS.json");
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    fail("POSTS.json is not valid JSON");
+  }
+  const posts = (parsed as { posts?: unknown }).posts;
+  if (!Array.isArray(posts) || posts.some((p) => typeof p !== "string")) {
+    fail('POSTS.json must be an object shaped { "posts": string[] }');
+  }
+  return posts as string[];
+}
+
+function statusIdOf(url: string): bigint {
+  const match = POST_URL_PATTERN.exec(url);
+  if (match === null) {
+    fail(`post URL is not an @${ACCOUNT} status URL: ${url}`);
+  }
+  return BigInt(match[1]);
+}
+
+function validatePosts(posts: string[]): void {
+  if (posts.length !== EXPECTED_POSTS) {
+    fail(`expected exactly ${EXPECTED_POSTS} posts, found ${posts.length}`);
+  }
+  if (new Set(posts).size !== posts.length) {
+    fail("post URLs must all be distinct");
+  }
+  const floor = BigInt(FLOOR_POST_ID);
+  for (const url of posts) {
+    if (statusIdOf(url) <= floor) {
+      fail(`post ${url} is not above the floor post ${FLOOR_POST_ID}`);
+    }
+  }
+}
+
+function validateTexts(): void {
+  const texts = readEntryFile("POST_TEXTS.md");
+  if (!texts.includes(PLAY_CODE)) {
+    fail(`POST_TEXTS.md does not contain the play code ${PLAY_CODE}`);
+  }
+  if (!texts.includes("make.fun")) {
+    fail('POST_TEXTS.md does not mention "make.fun"');
+  }
+}
+
+function main(): void {
+  const posts = loadPosts();
+  validatePosts(posts);
+  validateTexts();
+  console.log(
+    `${SLUG}: floor post ${FLOOR_POST_ID}; POSTS.json ok, ${posts.length} post(s) listed`,
   );
-  if (!match) {
-    throw new Error(`POSTS.json: not an X post address: ${raw}`);
-  }
-  return { handle: match[1].toLowerCase(), id: match[2] };
 }
 
-function validate(posts: unknown): PostRef[] {
-  if (!Array.isArray(posts)) {
-    throw new Error('POSTS.json: expected {"posts": [...]}');
-  }
-  if (posts.length > 4) {
-    throw new Error(`POSTS.json: at most 4 posts, found ${posts.length}`);
-  }
-  const refs = posts.map(parsePostUrl);
-  const seen = new Set<string>();
-  for (const ref of refs) {
-    if (ref.handle === "makefunai") {
-      throw new Error("POSTS.json: posts must not be @makefunai's own");
-    }
-    if (seen.has(ref.id)) {
-      throw new Error(`POSTS.json: duplicate post id ${ref.id}`);
-    }
-    seen.add(ref.id);
-  }
-  const handles = new Set(refs.map((ref) => ref.handle));
-  if (handles.size > 1) {
-    throw new Error("POSTS.json: all posts must come from one X account");
-  }
-  return refs;
-}
-
-const sourcePath = join(botDir, "POSTS.json");
-const parsed: unknown = JSON.parse(readFileSync(sourcePath, "utf8"));
-if (typeof parsed !== "object" || parsed === null || !("posts" in parsed)) {
-  throw new Error('POSTS.json: expected {"posts": [...]}');
-}
-const refs = validate((parsed as { posts: unknown }).posts);
-
-// Skeleton phase: while POSTS.json is still the empty placeholder, the
-// four drafts must be present with their play-code placeholder intact.
-// Once real post addresses are listed, that check steps aside.
-if (refs.length === 0) {
-  const drafts = readFileSync(join(botDir, "POST_TEXTS.md"), "utf8");
-  const headings = drafts.match(/^## Draft \d/gm)?.length ?? 0;
-  if (headings !== 4 || !drafts.includes("[PLAY_CODE]")) {
-    throw new Error(
-      `POST_TEXTS.md: expected 4 drafts with [PLAY_CODE], found ${headings}`,
-    );
-  }
-}
-
-mkdirSync(outputDir, { recursive: true });
-copyFileSync(sourcePath, join(outputDir, "POSTS.json"));
-
-const state =
-  refs.length === 0 ? "placeholder (no posts yet)" : `${refs.length} post(s) listed`;
-console.log(`${SLUG}: floor post ${FLOOR_POST_ID}; POSTS.json ok, ${state}`);
+main();

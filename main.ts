@@ -75,7 +75,7 @@ function validatePosts(posts: string[]): void {
   }
 }
 
-function validateTexts(): void {
+function validateTexts(posts: string[]): void {
   const texts = readEntryFile("POST_TEXTS.md");
   if (!texts.includes(PLAY_CODE)) {
     fail(`POST_TEXTS.md does not contain the play code ${PLAY_CODE}`);
@@ -83,12 +83,17 @@ function validateTexts(): void {
   if (!texts.includes("make.fun")) {
     fail('POST_TEXTS.md does not mention "make.fun"');
   }
+  for (const url of posts) {
+    if (!texts.includes(url)) {
+      fail(`POST_TEXTS.md does not contain post URL ${url} from POSTS.json`);
+    }
+  }
 }
 
 function main(): void {
   const posts = loadPosts();
   validatePosts(posts);
-  validateTexts();
+  validateTexts(posts);
   console.log(
     `${SLUG}: floor post ${FLOOR_POST_ID}; POSTS.json ok, ${posts.length} post(s) listed`,
   );
